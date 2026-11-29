@@ -58,6 +58,23 @@ export default class GpxMap {
             preferCanvas: true,
         });
 
+        // Open the native file picker. The input is defined in index.html and
+        // its change event is handled by ui.initialize().
+        leaflet.easyButton({
+            type: 'animate',
+            states: [{
+                icon: 'fa-folder-open fa-lg',
+                stateName: 'default',
+                title: 'Import GPS files',
+                onClick: () => {
+                    const fileInput = document.getElementById('file-input');
+                    if (fileInput) {
+                        fileInput.click();
+                    }
+                }
+            }]
+        }).addTo(this.map);
+
         leaflet.easyButton({
             type: 'animate',
             states: [{

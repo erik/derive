@@ -24,7 +24,7 @@ const AVAILABLE_THEMES = [
 const MODAL_CONTENT = {
     help: `
 <h1>dérive</h1>
-<h4>Drag and drop one or more GPX/TCX/FIT/IGC/SKIZ files or JPEG images here.</h4>
+<h4>Choose files with the import button or drag and drop GPX/TCX/FIT/IGC/SKIZ files or JPEG images here.</h4>
 <p>If you use Strava, go to your
 <a href="https://www.strava.com/athlete/delete_your_account">account download
 page</a> and click "Request your archive". You'll get an email containing a ZIP
@@ -67,52 +67,86 @@ href="http://library.nothingness.org/articles/SI/en/display/314">[1]</a></cite>
 `
 };
 
-// Adapted from: http://www.html5rocks.com/en/tutorials/file/dndfiles/
-function handleFileSelect(map, evt) {
-    evt.stopPropagation();
-    evt.preventDefault();
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, character => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        '\'': '&#39;'
+    }[character]));
+}
 
-    let tracks = [];
-    let files = Array.from(evt.dataTransfer.files);
-    let modal = buildUploadModal(files.length);
+function getErrorMessage(error) {
+    return error && error.message ? error.message : String(error);
+}
 
+// Process files from either drag-and-drop or the native file picker.
+async function handleFiles(map, fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) {
+        return;
+    }
+
+    const modal = buildUploadModal(files.length);
     modal.show();
 
     const handleImage = async file => {
         const image = new Image(file);
         const hasGeolocationData = await image.hasGeolocationData();
-        if (!hasGeolocationData) { throw 'No geolocation data'; }
+
+        if (!hasGeolocationData) {
+            throw new Error('No valid GPS coordinates found in image metadata.');
+        }
+
         await map.addImage(image);
+        // The counter represents successfully processed files, not map items.
         modal.addSuccess();
     };
 
-    const handleTrackFile = async (file) => {
-        for (const track of await extractTracks(file)) {
-            track.filename = file.name;
-            tracks.push(track);
-            map.addTrack(track);
-            modal.addSuccess();
+    const handleTrackFile = async file => {
+        const parsedTracks = await extractTracks(file);
+
+        if (!parsedTracks || parsedTracks.length === 0) {
+            throw new Error('No valid GPS tracks or coordinates were found.');
         }
+
+        for (const track of parsedTracks) {
+            track.filename = file.name;
+            map.addTrack(track);
+        }
+
+        // A single file can contain multiple tracks; count it only once.
+        modal.addSuccess();
     };
 
     const handleFile = async file => {
         try {
             if (/\.jpe?g$/i.test(file.name)) {
-                return await handleImage(file);
+                await handleImage(file);
+            } else {
+                await handleTrackFile(file);
             }
-            return await handleTrackFile(file);
-        } catch (err) {
-            console.error(err);
-            modal.addFailure({name: file.name, error: err});
+        } catch (error) {
+            console.error(error);
+            modal.addFailure({
+                name: file.name,
+                error: getErrorMessage(error)
+            });
         }
     };
 
-    Promise.all(files.map(handleFile)).then(() => {
-        map.center();
-        modal.finished();
-    });
+    await Promise.all(files.map(handleFile));
+    map.center();
+    modal.finished();
 }
 
+// Adapted from: http://www.html5rocks.com/en/tutorials/file/dndfiles/
+function handleFileSelect(map, evt) {
+    evt.stopPropagation();
+    evt.preventDefault();
+    handleFiles(map, evt.dataTransfer.files);
+}
 
 function handleDragOver(evt) {
     evt.dataTransfer.dropEffect = 'copy';
@@ -120,14 +154,19 @@ function handleDragOver(evt) {
     evt.preventDefault();
 }
 
-
 function buildUploadModal(numFiles) {
     let numLoaded = 0;
     let failures = [];
-    let failureString = failures.length ? `, <span class='failures'>${failures.length} failed</span>` : '';
-    let getModalContent = () => `
-        <h1>Reading files...</h1>
-        <p>${numLoaded} loaded${failureString} of <b>${numFiles}</b></p>`;
+
+    const getModalContent = () => {
+        const failureString = failures.length
+            ? `, <span class='failures'>${failures.length} failed</span>`
+            : '';
+
+        return `
+            <h1>Reading files...</h1>
+            <p>${numLoaded} loaded${failureString} of <b>${numFiles}</b></p>`;
+    };
 
     let modal = picoModal({
         content: getModalContent(),
@@ -140,7 +179,7 @@ function buildUploadModal(numFiles) {
 
     modal.afterCreate(() => {
         // Do not allow the modal to be closed before loading is complete.
-        // PicoModal does not allow for native toggling
+        // PicoModal does not allow for native toggling.
         modal.closeElem().style.display = 'none';
     });
 
@@ -168,23 +207,26 @@ function buildUploadModal(numFiles) {
         modal.setContent(getModalContent());
     };
 
-    // Show any errors, or close modal if no errors occurred
+    // Show any errors, or close the modal if no errors occurred.
     modal.finished = () => {
         if (failures.length === 0) {
             return modal.close();
         }
 
-        let failedItems = failures.map(failure => `<li>${failure.name}</li>`);
+        const failedItems = failures.map(failure => `
+            <li><strong>${escapeHtml(failure.name)}</strong>: ${escapeHtml(failure.error)}</li>`);
+
         modal.setContent(`
-            <h1>Files loaded</h1>
+            <h1>Files processed</h1>
             <p>
-                Loaded ${numLoaded},
+                Loaded ${numLoaded} of ${numFiles},
                 <span class="failures">
                     ${failures.length} failure${failures.length === 1 ? '' : 's'}:
                 </span>
             </p>
             <ul class="failures">${failedItems.join('')}</ul>`);
-        // enable all the methods of closing the window
+
+        // Enable all the methods of closing the window.
         modal.closeElem().style.display = '';
         modal.options({
             escCloses: true,
@@ -414,12 +456,22 @@ export function initialize(map) {
         window.sessionStorage.setItem(INTRO_MODAL_SEEN_KEY, 'true');
     }
 
-
     let modal = displayIntroModal ? showModal('help') : null;
+
+    const fileInput = document.getElementById('file-input');
+    if (fileInput) {
+        fileInput.addEventListener('change', () => {
+            // Copy the FileList before resetting the input so the same file
+            // can be selected again later.
+            const selectedFiles = Array.from(fileInput.files || []);
+            fileInput.value = '';
+            handleFiles(map, selectedFiles);
+        }, false);
+    }
 
     window.addEventListener('dragover', handleDragOver, false);
     window.addEventListener('drop', e => {
-        if (displayIntroModal && !modal.destroyed) {
+        if (displayIntroModal && modal && !modal.destroyed) {
             modal.destroy();
             modal.destroyed = true;
         }

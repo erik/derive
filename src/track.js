@@ -30,6 +30,32 @@ function queryElements(element, tagName) {
     return Array.from(element.querySelectorAll(tagName));
 }
 
+// Return null for missing, non-numeric, or out-of-range GPS coordinates.
+// Zero is a valid coordinate (the Equator and the Prime Meridian).
+function parseCoordinate(value, minimum, maximum) {
+    if (value === null || typeof value === 'undefined' || String(value).trim() === '') {
+        return null;
+    }
+
+    const coordinate = Number(value);
+    if (!Number.isFinite(coordinate) || coordinate < minimum || coordinate > maximum) {
+        return null;
+    }
+
+    return coordinate;
+}
+
+function makePoint(latitude, longitude) {
+    const lat = parseCoordinate(latitude, -90, 90);
+    const lng = parseCoordinate(longitude, -180, 180);
+
+    if (lat === null || lng === null) {
+        return null;
+    }
+
+    return {lat, lng};
+}
+
 function extractGPXTracks(gpx) {
     const tracks = queryElements(gpx, 'trk');
     const routes = queryElements(gpx, 'rte');
@@ -55,16 +81,13 @@ function extractGPXTracks(gpx) {
                     timestamp = new Date(timeEl.textContent);
                 }
 
-                const lat = trkpt.getAttribute('lat');
-                const lon = trkpt.getAttribute('lon');
+                const point = makePoint(
+                    trkpt.getAttribute('lat'),
+                    trkpt.getAttribute('lon')
+                );
 
-                if (lat !== null && lon !== null) {
-                    points.push({
-                        lat: parseFloat(lat),
-                        lng: parseFloat(lon),
-                        // These are available to us, but are currently unused
-                        // elev: parseFloat(getTextContent(trkpt, 'ele')) || 0,
-                    });
+                if (point) {
+                    points.push(point);
                 }
             }
 
@@ -85,14 +108,13 @@ function extractGPXTracks(gpx) {
                 timestamp = new Date(timeEl.textContent);
             }
 
-            const lat = pt.getAttribute('lat');
-            const lon = pt.getAttribute('lon');
+            const point = makePoint(
+                pt.getAttribute('lat'),
+                pt.getAttribute('lon')
+            );
 
-            if (lat !== null && lon !== null) {
-                points.push({
-                    lat: parseFloat(lat),
-                    lng: parseFloat(lon),
-                });
+            if (point) {
+                points.push(point);
             }
         }
 
@@ -140,16 +162,13 @@ function extractTCXTracks(tcx, name) {
                     const position = trkpt.querySelector('Position');
                     if (position) {
                         const latEl = position.querySelector('LatitudeDegrees');
-                        const lngEl =
-                            position.querySelector('LongitudeDegrees');
+                        const lngEl = position.querySelector('LongitudeDegrees');
 
                         if (latEl && lngEl) {
-                            points.push({
-                                lat: parseFloat(latEl.textContent),
-                                lng: parseFloat(lngEl.textContent),
-                                // These are available to us, but are currently unused
-                                // elev: parseFloat(getTextContent(trkpt, 'ElevationMeters')) || 0,
-                            });
+                            const point = makePoint(latEl.textContent, lngEl.textContent);
+                            if (point) {
+                                points.push(point);
+                            }
                         }
                     }
                 }
@@ -172,15 +191,16 @@ function extractFITTracks(fit, name) {
 
     let timestamp;
     const points = [];
-    const activityType = fit.sport ? fit.sport.sport.toLowerCase() : null;
+    const activityType = fit.sport && fit.sport.sport
+        ? String(fit.sport.sport).toLowerCase()
+        : null;
+
     for (const record of fit.records) {
-        if (record.position_lat && record.position_long) {
-            points.push({
-                lat: record.position_lat,
-                lng: record.position_long,
-                // Other available fields: timestamp, distance, altitude, speed, heart_rate
-            });
+        const point = makePoint(record.position_lat, record.position_long);
+        if (point) {
+            points.push(point);
         }
+
         record.timestamp && (timestamp = record.timestamp);
     }
 
@@ -190,14 +210,16 @@ function extractFITTracks(fit, name) {
 function extractIGCTracks(igc) {
     const points = [];
     let timestamp = null;
+
     for (const fix of igc.fixes) {
-        points.push({
-            lat: fix.latitude,
-            lng: fix.longitude,
-            // Other available fields: pressureAltitude, gpsAltitude, etc.
-        });
+        const point = makePoint(fix.latitude, fix.longitude);
+        if (point) {
+            points.push(point);
+        }
+
         timestamp = timestamp || new Date(fix.timestamp);
     }
+
     const name = 'igc';
     return points.length > 0 ? [{ timestamp, points, name }] : [];
 }
@@ -207,10 +229,10 @@ function extractSKIZTracks(skiz) {
     let timestamp = null;
 
     for (const node of skiz.trackNodes) {
-        points.push({
-            lat: node.latitude,
-            lng: node.longitude,
-        });
+        const point = makePoint(node.latitude, node.longitude);
+        if (point) {
+            points.push(point);
+        }
 
         node.timestamp && (timestamp = node.timestamp);
     }
@@ -220,6 +242,10 @@ function extractSKIZTracks(skiz) {
 }
 
 function decompressFile(file) {
+    if (typeof window.DecompressionStream !== 'function') {
+        throw new Error('This browser does not support gzip decompression.');
+    }
+
     const stream = file
         .stream()
         .pipeThrough(new window.DecompressionStream('gzip'));
@@ -230,8 +256,8 @@ async function readFile(file, encoding, isGzipped) {
     const stream = isGzipped ? decompressFile(file) : file;
     const buffer = await stream.arrayBuffer();
 
-    return encoding === 'text' 
-        ? new TextDecoder().decode(buffer) 
+    return encoding === 'text'
+        ? new TextDecoder().decode(buffer)
         : buffer;
 }
 
@@ -246,14 +272,18 @@ export default function extractTracks(file) {
     case 'tcx':
         return readFile(file, 'text', isGzipped)
             .then(textContents => new Promise((resolve, reject) => {
-                const doc = parseXML(textContents);
+                try {
+                    const doc = parseXML(textContents);
 
-                if (doc.querySelector('gpx')) {
-                    resolve(extractGPXTracks(doc));
-                } else if (doc.querySelector('TrainingCenterDatabase')) {
-                    resolve(extractTCXTracks(doc, strippedName));
-                } else {
-                    reject(new Error('Invalid file type.'));
+                    if (doc.querySelector('gpx')) {
+                        resolve(extractGPXTracks(doc));
+                    } else if (doc.querySelector('TrainingCenterDatabase')) {
+                        resolve(extractTCXTracks(doc, strippedName));
+                    } else {
+                        reject(new Error('Invalid file type.'));
+                    }
+                } catch (error) {
+                    reject(error);
                 }
             }));
 
@@ -269,7 +299,11 @@ export default function extractTracks(file) {
                     if (err) {
                         reject(err);
                     } else {
-                        resolve(extractFITTracks(result, strippedName));
+                        try {
+                            resolve(extractFITTracks(result, strippedName));
+                        } catch (error) {
+                            reject(error);
+                        }
                     }
                 });
             }));
@@ -279,8 +313,8 @@ export default function extractTracks(file) {
             .then(textContents => new Promise((resolve, reject) => {
                 try {
                     resolve(extractIGCTracks(IGCParser.parse(textContents, {lenient: true})));
-                } catch(err) {
-                    reject(err);
+                } catch (error) {
+                    reject(error);
                 }
             }));
 
@@ -291,12 +325,16 @@ export default function extractTracks(file) {
                     if (err) {
                         reject(err);
                     } else {
-                        resolve(extractSKIZTracks(result));
+                        try {
+                            resolve(extractSKIZTracks(result));
+                        } catch (error) {
+                            reject(error);
+                        }
                     }
                 });
             }));
 
     default:
-        throw `Unsupported file format: ${format}`;
+        throw new Error(`Unsupported file format: ${format}`);
     }
 }
