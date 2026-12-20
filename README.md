@@ -4,6 +4,15 @@
 
 Generate a heatmap from GPS tracks.
 
+> [!NOTE]
+> This project was created in 2016. It works, but received only
+> sporadic updates since then, and is showing its age.
+>
+> You may be interested in [hotpot](https://github.com/erik/hotpot), which is
+> actively maintained and supports additional features.
+
+---
+
 Drag and drop one or more GPX/TCX/FIT/IGC/SKIZ files or JPEG images into the browser
 window. No data is ever uploaded, everything is done client side.
 
